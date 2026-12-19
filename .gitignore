@@ -1,0 +1,39 @@
+# Rahasia & kredensial
+.env
+.env.*
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+credentials.json
+*secret*
+*token*
+
+# Dependency & hasil build
+target/
+node_modules/
+vendor/
+.venv/
+__pycache__/
+dist/
+build/
+.gradle/
+*.apk
+*.aab
+*.exe
+*.zip
+
+# File lokal, log, database & IDE
+*.log
+*.sqlite
+*.db
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/workspace.xml
+.idea/caches/
+.idea/libraries/
+.idea/.name
