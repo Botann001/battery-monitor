@@ -1,7 +1,9 @@
 use crate::model::{
     BatteryReading, ChargingState, ConnectionMode, DeviceKind, DeviceStatus, MonitorSnapshot,
-    XInputLevel,
+    SwitchProLevel, XInputLevel,
 };
+use crate::togran::{self, FLEX75_CABLE_PID, FLEX75_DONGLE_PID};
+use hidapi::{BusType, HidApi};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -185,7 +187,7 @@ fn collect_snapshot(state: &mut MonitorState, force_bt_refresh: bool) -> Monitor
     let mut devices: Vec<DeviceStatus> = Vec::new();
     let mut handled_macs: HashSet<String> = HashSet::new();
 
-    // --- 1. Dareu FLEX 75 (unified across USB wired, BLE, and 2.4G dongle) ---
+    // --- 1. Dareu FLEX 75 (unified across USB wired, BLE, and 2.4G dongle via Togran 0x0A) ---
     let flex_ble = state
         .cached_ble
         .iter()
@@ -197,24 +199,54 @@ fn collect_snapshot(state: &mut MonitorState, force_bt_refresh: bool) -> Monitor
         }
     }
 
+    // Query Dareu/Togran HID Feature Report 0x0A when USB cable or 2.4G dongle is present
+    // (skip when BLE already provides live reading and cable isn't plugged in).
+    let need_togran = pnp.flex75_usb_wired || (pnp.flex75_24g_dongle && flex_ble.is_none());
+    let togran_readings = if need_togran {
+        togran::scan_all()
+    } else {
+        Vec::new()
+    };
+
     if pnp.flex75_usb_wired {
         if let Some(ble) = flex_ble {
             handled_macs.insert(ble.mac.clone());
         }
-        devices.push(DeviceStatus {
-            id: FLEX75_ID.to_string(),
-            name: "Dareu FLEX 75".to_string(),
-            subtitle: state
-                .last_flex75_ble_pct
-                .map(|p| format!("USB / Charging · terakhir BLE {p}%"))
-                .or_else(|| Some("Mode kabel USB / Charging".to_string())),
-            kind: DeviceKind::Keyboard,
-            connection: ConnectionMode::UsbWired,
-            charging: ChargingState::ChargingOrWired,
-            battery: BatteryReading::Unknown {
-                last_known_percent: state.last_flex75_ble_pct,
-            },
-        });
+        let wired_togran = togran_readings
+            .iter()
+            .find(|r| r.transport_pid == FLEX75_CABLE_PID || r.device_pid == FLEX75_CABLE_PID);
+
+        if let Some(tr) = wired_togran {
+            state.last_flex75_ble_pct = Some(tr.percent);
+            devices.push(DeviceStatus {
+                id: FLEX75_ID.to_string(),
+                name: "Dareu FLEX 75".to_string(),
+                subtitle: Some(if tr.charging {
+                    "Kabel USB · Charging (Togran)".to_string()
+                } else {
+                    "Kabel USB · Terhubung (Togran)".to_string()
+                }),
+                kind: DeviceKind::Keyboard,
+                connection: ConnectionMode::UsbWired,
+                charging: ChargingState::ChargingOrWired,
+                battery: BatteryReading::ExactPercent(tr.percent),
+            });
+        } else {
+            devices.push(DeviceStatus {
+                id: FLEX75_ID.to_string(),
+                name: "Dareu FLEX 75".to_string(),
+                subtitle: state
+                    .last_flex75_ble_pct
+                    .map(|p| format!("USB / Charging · terakhir {p}%"))
+                    .or_else(|| Some("Mode kabel USB / Charging".to_string())),
+                kind: DeviceKind::Keyboard,
+                connection: ConnectionMode::UsbWired,
+                charging: ChargingState::ChargingOrWired,
+                battery: BatteryReading::Unknown {
+                    last_known_percent: state.last_flex75_ble_pct,
+                },
+            });
+        }
     } else if let Some(ble) = flex_ble {
         handled_macs.insert(ble.mac.clone());
         let battery = ble
@@ -233,17 +265,42 @@ fn collect_snapshot(state: &mut MonitorState, force_bt_refresh: bool) -> Monitor
             battery,
         });
     } else if pnp.flex75_24g_dongle {
-        devices.push(DeviceStatus {
-            id: FLEX75_ID.to_string(),
-            name: "Dareu FLEX 75".to_string(),
-            subtitle: Some("Dongle 2.4G · baterai tidak tersedia".to_string()),
-            kind: DeviceKind::Keyboard,
-            connection: ConnectionMode::Wireless24G,
-            charging: ChargingState::Unknown,
-            battery: BatteryReading::Unknown {
-                last_known_percent: state.last_flex75_ble_pct,
-            },
-        });
+        let dongle_togran = togran_readings
+            .iter()
+            .find(|r| r.transport_pid == FLEX75_DONGLE_PID || r.is_receiver());
+
+        if let Some(tr) = dongle_togran {
+            state.last_flex75_ble_pct = Some(tr.percent);
+            devices.push(DeviceStatus {
+                id: FLEX75_ID.to_string(),
+                name: "Dareu FLEX 75".to_string(),
+                subtitle: Some(if tr.charging {
+                    "Dongle 2.4 GHz · Charging (Togran)".to_string()
+                } else {
+                    "Dongle 2.4 GHz · Live (Togran)".to_string()
+                }),
+                kind: DeviceKind::Keyboard,
+                connection: ConnectionMode::Wireless24G,
+                charging: if tr.charging {
+                    ChargingState::ChargingOrWired
+                } else {
+                    ChargingState::Discharging
+                },
+                battery: BatteryReading::ExactPercent(tr.percent),
+            });
+        } else {
+            devices.push(DeviceStatus {
+                id: FLEX75_ID.to_string(),
+                name: "Dareu FLEX 75".to_string(),
+                subtitle: Some("Dongle 2.4G · baterai tidak tersedia".to_string()),
+                kind: DeviceKind::Keyboard,
+                connection: ConnectionMode::Wireless24G,
+                charging: ChargingState::Unknown,
+                battery: BatteryReading::Unknown {
+                    last_known_percent: state.last_flex75_ble_pct,
+                },
+            });
+        }
     }
 
     // --- 2. XInput controllers (matched generically to connected BT Classic gamepads) ---
@@ -327,6 +384,53 @@ fn collect_snapshot(state: &mut MonitorState, force_bt_refresh: bool) -> Monitor
             connection,
             charging,
             battery,
+        });
+    }
+
+    // --- 2b. Switch Pro Controller compatible gamepads via passive read-only HID (057E:2009) ---
+    let switch_reports = scan_switch_pro_hid();
+    for sw in switch_reports {
+        let mac_key = sw.serial_upper.clone();
+        if let Some(m) = mac_key.as_ref() {
+            if handled_macs.contains(m) {
+                continue;
+            }
+            handled_macs.insert(m.clone());
+        }
+        let bt_name = mac_key.as_ref().and_then(|m| {
+            state
+                .cached_bt_classic
+                .iter()
+                .find(|d| &d.mac == m && !d.name.trim().is_empty())
+                .map(|d| d.name.clone())
+        });
+        let name = bt_name.unwrap_or_else(|| "Pro Controller".to_string());
+        let id = mac_key
+            .as_ref()
+            .map(|m| format!("bt:{m}"))
+            .unwrap_or_else(|| "switchpro:0".to_string());
+        let connection = if sw.is_bt {
+            ConnectionMode::BluetoothClassic
+        } else {
+            ConnectionMode::UsbWired
+        };
+        let charging = if sw.charging {
+            ChargingState::ChargingOrWired
+        } else {
+            ChargingState::Discharging
+        };
+        devices.push(DeviceStatus {
+            id,
+            name,
+            subtitle: Some(if sw.charging {
+                format!("Switch Pro · Charging ({})", sw.level.label())
+            } else {
+                format!("Switch Pro · {} (~{}%)", sw.level.label(), sw.level.approx_percent())
+            }),
+            kind: DeviceKind::Gamepad,
+            connection,
+            charging,
+            battery: BatteryReading::CoarseSwitchPro(sw.level),
         });
     }
 
@@ -655,6 +759,72 @@ fn is_bt_gamepad(cod: u32, name: &str) -> bool {
     matches!(infer_kind_from_cod_and_name(cod, name), DeviceKind::Gamepad)
 }
 
+struct SwitchProReading {
+    serial_upper: Option<String>,
+    is_bt: bool,
+    level: SwitchProLevel,
+    charging: bool,
+}
+
+/// Passively reads standard Nintendo Switch Pro Controller (057E:2009) input reports
+/// without sending any output commands or subcommands.
+fn scan_switch_pro_hid() -> Vec<SwitchProReading> {
+    let Ok(api) = HidApi::new() else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    for info in api.device_list() {
+        if info.vendor_id() != 0x057E || info.product_id() != 0x2009 {
+            continue;
+        }
+        let is_bt = matches!(info.bus_type(), BusType::Bluetooth);
+        let serial_upper = info
+            .serial_number()
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty());
+
+        let Ok(dev) = info.open_device(&api) else {
+            continue;
+        };
+        let mut buf = [0u8; 64];
+        // Read up to 3 packets in case an unrelated report arrives first.
+        for _ in 0..3 {
+            match dev.read_timeout(&mut buf, 180) {
+                Ok(n) if n >= 3 && matches!(buf[0], 0x30 | 0x21 | 0x31 | 0x32 | 0x33) => {
+                    let (level, charging) = parse_switch_pro_battery_byte(buf[2]);
+                    results.push(SwitchProReading {
+                        serial_upper,
+                        is_bt,
+                        level,
+                        charging,
+                    });
+                    break;
+                }
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+    }
+    results
+}
+
+/// Decodes Switch Pro input report byte 2 high nibble:
+/// bits 5..7 = level (4=Full, 3=Medium, 2=Low, 1=Critical, 0=Empty),
+/// bit 4 = charging flag.
+fn parse_switch_pro_battery_byte(byte2: u8) -> (SwitchProLevel, bool) {
+    let hi = (byte2 >> 4) & 0x0F;
+    let charging = (hi & 0x01) != 0;
+    let level = match (hi & 0x0E) >> 1 {
+        4 => SwitchProLevel::Full,
+        3 => SwitchProLevel::Medium,
+        2 => SwitchProLevel::Low,
+        1 => SwitchProLevel::Critical,
+        _ => SwitchProLevel::Empty,
+    };
+    (level, charging)
+}
+
 fn short_mac(mac: &str) -> String {
     if mac.len() >= 4 {
         mac[mac.len() - 4..].to_string()
@@ -804,5 +974,17 @@ mod tests {
         assert_eq!(infer_kind_from_name("Dareu FLEX 75"), DeviceKind::Keyboard);
         assert_eq!(infer_kind_from_name("CM-617"), DeviceKind::Gamepad);
         assert_eq!(infer_kind_from_name("Purevo G6"), DeviceKind::Gamepad);
+    }
+
+    #[test]
+    fn parse_switch_pro_battery_byte_decodes_tiers_and_charging() {
+        assert_eq!(parse_switch_pro_battery_byte(0x80), (SwitchProLevel::Full, false));
+        assert_eq!(parse_switch_pro_battery_byte(0x90), (SwitchProLevel::Full, true));
+        assert_eq!(parse_switch_pro_battery_byte(0x60), (SwitchProLevel::Medium, false));
+        assert_eq!(parse_switch_pro_battery_byte(0x70), (SwitchProLevel::Medium, true));
+        assert_eq!(parse_switch_pro_battery_byte(0x40), (SwitchProLevel::Low, false));
+        assert_eq!(parse_switch_pro_battery_byte(0x20), (SwitchProLevel::Critical, false));
+        assert_eq!(parse_switch_pro_battery_byte(0x10), (SwitchProLevel::Empty, true));
+        assert_eq!(parse_switch_pro_battery_byte(0x00), (SwitchProLevel::Empty, false));
     }
 }

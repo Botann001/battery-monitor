@@ -1,6 +1,6 @@
 [package]
 name = "battery-monitor"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
@@ -15,15 +15,20 @@ windows = { version = "0.101.0", features = [
     "Devices_Bluetooth",
     "Devices_Bluetooth_GenericAttributeProfile",
     "Devices_Enumeration",
+    "Devices_Power",
     "Foundation",
     "Foundation_Collections",
+    "Gaming_Input",
     "Storage_Streams",
+    "System_Power",
     "UI_Notifications",
     "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_HumanInterfaceDevice",
     "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Registry",

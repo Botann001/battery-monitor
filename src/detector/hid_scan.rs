@@ -104,6 +104,33 @@ pub fn scan(show_all: bool) -> Result<()> {
         if show_all {
             println!("      Path={}", d.path().to_string_lossy());
         }
+
+        // Safe read-only passive input report sniff for Switch Pro Controller (057E:2009)
+        if vid == 0x057E && pid == 0x2009 {
+            match d.open_device(&api) {
+                Ok(dev) => {
+                    let mut buf = [0u8; 64];
+                    match dev.read_timeout(&mut buf, 500) {
+                        Ok(n) if n > 0 => {
+                            let hex: Vec<String> = buf[..n.min(16)].iter().map(|b| format!("{b:02X}")).collect();
+                            println!("      [READ-ONLY] InputReport len={n} bytes[..16]=[{}]", hex.join(" "));
+                            if matches!(buf[0], 0x30 | 0x21 | 0x31 | 0x32 | 0x33) && n >= 3 {
+                                let b2 = buf[2];
+                                let lvl_nibble = (b2 >> 4) & 0x0F;
+                                let charging = (b2 & 0x10) != 0; // wait: check raw nibble!
+                                println!(
+                                    "      [SWITCH PRO] ReportID=0x{:02X} byte2=0x{:02X} (hi=0x{:X}, lo=0x{:X}, bit4={})",
+                                    buf[0], b2, lvl_nibble, b2 & 0x0F, charging
+                                );
+                            }
+                        }
+                        Ok(_) => println!("      [READ-ONLY] Timeout (tidak ada input report pasif dalam 500ms)"),
+                        Err(err) => println!("      [READ-ONLY] read_timeout gagal: {err}"),
+                    }
+                }
+                Err(err) => println!("      [READ-ONLY] open_device gagal: {err}"),
+            }
+        }
     }
 
     println!(

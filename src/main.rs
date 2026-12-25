@@ -9,6 +9,7 @@ mod model;
 mod monitor;
 mod notify;
 mod theme;
+mod togran;
 mod tray_icon_gen;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE};

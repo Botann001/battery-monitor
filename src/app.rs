@@ -25,10 +25,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 const DASHBOARD_WIDTH: f32 = 388.0;
-const DASHBOARD_CHROME_H: f32 = 148.0;
-const CARD_HEIGHT_EST: f32 = 100.0;
-const DASHBOARD_MIN_H: f32 = 248.0;
-const DASHBOARD_MAX_H: f32 = 520.0;
+const DASHBOARD_CHROME_H: f32 = 166.0;
+const CARD_HEIGHT_EST: f32 = 132.0;
+const DASHBOARD_MIN_H: f32 = 276.0;
+const DASHBOARD_MAX_H: f32 = 580.0;
 
 const MENU_WIDTH: f32 = 244.0;
 const MENU_HEIGHT: f32 = 228.0;
@@ -96,6 +96,8 @@ struct BatteryApp {
     last_show: Instant,
     last_hide: Instant,
     last_tray_key: String,
+    measured_list_h: Option<f32>,
+    last_applied_dash_h: f32,
     hover_entered_at: Option<Instant>,
     hover_rect: Option<(i32, i32, i32, i32)>,
     last_error_banner: Option<String>,
@@ -149,6 +151,8 @@ impl BatteryApp {
             last_show: now,
             last_hide: now - Duration::from_secs(1),
             last_tray_key: String::new(),
+            measured_list_h: None,
+            last_applied_dash_h: 0.0,
             hover_entered_at: None,
             hover_rect: None,
             last_error_banner: None,
@@ -388,13 +392,16 @@ impl BatteryApp {
     }
 
     fn desired_dashboard_height(&self) -> f32 {
-        let count = self.snapshot.devices.len().max(1) as f32;
-        (DASHBOARD_CHROME_H + count * CARD_HEIGHT_EST).clamp(DASHBOARD_MIN_H, DASHBOARD_MAX_H)
+        let content_h = self
+            .measured_list_h
+            .unwrap_or_else(|| self.snapshot.devices.len().max(1) as f32 * CARD_HEIGHT_EST);
+        (DASHBOARD_CHROME_H + content_h + 6.0).clamp(DASHBOARD_MIN_H, DASHBOARD_MAX_H)
     }
 
-    fn position_dashboard(&self, ctx: &egui::Context) {
+    fn position_dashboard(&mut self, ctx: &egui::Context) {
         let w = DASHBOARD_WIDTH;
         let h = self.desired_dashboard_height();
+        self.last_applied_dash_h = h;
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(w, h)));
 
         if let Some(work) = get_work_area() {
@@ -538,6 +545,7 @@ impl BatteryApp {
                                 l.label().to_string()
                             }
                         }
+                        BatteryReading::CoarseSwitchPro(l) => l.label().to_string(),
                         BatteryReading::Unknown { .. } => {
                             if is_charging {
                                 "USB".to_string()
@@ -692,11 +700,12 @@ impl BatteryApp {
                 ui.add_space(12.0);
 
                 // Device cards list
-                let list_max_h = (self.desired_dashboard_height() - DASHBOARD_CHROME_H).max(96.0);
-                ScrollArea::vertical()
+                let list_max_h = (DASHBOARD_MAX_H - DASHBOARD_CHROME_H).max(120.0);
+                let scroll_out = ScrollArea::vertical()
                     .max_height(list_max_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         if self.snapshot.devices.is_empty() {
                             egui::Frame::NONE
                                 .fill(theme::BG_CARD)
@@ -723,15 +732,31 @@ impl BatteryApp {
                                     });
                                 });
                         } else {
-                            for dev in &self.snapshot.devices {
+                            let len = self.snapshot.devices.len();
+                            for (idx, dev) in self.snapshot.devices.iter().enumerate() {
                                 let is_primary = primary_id.as_deref() == Some(dev.id.as_str());
                                 if draw_device_card(ui, dev, is_primary, self.config.low_threshold) {
                                     pick_primary = Some(dev.id.clone());
                                 }
-                                ui.add_space(10.0);
+                                if idx + 1 < len {
+                                    ui.add_space(10.0);
+                                }
                             }
                         }
                     });
+                let measured = scroll_out.content_size.y;
+                if measured > 10.0 {
+                    let prev = self.measured_list_h.unwrap_or(0.0);
+                    if (measured - prev).abs() > 2.0 {
+                        self.measured_list_h = Some(measured);
+                        if self.mode == PopupMode::Dashboard {
+                            let target_h = self.desired_dashboard_height();
+                            if (target_h - self.last_applied_dash_h).abs() > 2.0 {
+                                self.position_dashboard(ctx);
+                            }
+                        }
+                    }
+                }
 
                 ui.add_space(4.0);
                 paint_divider(ui);
@@ -1037,6 +1062,15 @@ fn draw_device_card(
                                         crate::model::XInputLevel::Full => "~95% · XInput",
                                     }))
                                 }
+                            }
+                            BatteryReading::CoarseSwitchPro(level) => {
+                                (level.label().to_string(), Some(match level {
+                                    crate::model::SwitchProLevel::Empty => "~5% · Switch Pro",
+                                    crate::model::SwitchProLevel::Critical => "~15% · Switch Pro",
+                                    crate::model::SwitchProLevel::Low => "~30% · Switch Pro",
+                                    crate::model::SwitchProLevel::Medium => "~60% · Switch Pro",
+                                    crate::model::SwitchProLevel::Full => "~95% · Switch Pro",
+                                }))
                             }
                             BatteryReading::Unknown { last_known_percent } => {
                                 if is_charging {

@@ -66,6 +66,12 @@ impl AlertTracker {
                                 level.label()
                             )
                         }
+                        BatteryReading::CoarseSwitchPro(level) => {
+                            format!(
+                                "Level baterai {} (Switch Pro). Segera isi daya gamepad.",
+                                level.label()
+                            )
+                        }
                         BatteryReading::Unknown { .. } => continue,
                     };
                     let title = format!("Baterai Lemah: {}", dev.name);

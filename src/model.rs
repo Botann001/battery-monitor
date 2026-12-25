@@ -82,10 +82,57 @@ impl XInputLevel {
     }
 }
 
+/// Nintendo Switch Pro Controller (057E:2009) 5-tier battery status from input report byte 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchProLevel {
+    Empty,
+    Critical,
+    Low,
+    Medium,
+    Full,
+}
+
+impl SwitchProLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            SwitchProLevel::Empty => "Empty",
+            SwitchProLevel::Critical => "Critical",
+            SwitchProLevel::Low => "Low",
+            SwitchProLevel::Medium => "Medium",
+            SwitchProLevel::Full => "Full",
+        }
+    }
+
+    pub fn approx_percent(self) -> u8 {
+        match self {
+            SwitchProLevel::Empty => 5,
+            SwitchProLevel::Critical => 15,
+            SwitchProLevel::Low => 30,
+            SwitchProLevel::Medium => 60,
+            SwitchProLevel::Full => 95,
+        }
+    }
+
+    pub fn tray_char(self) -> &'static str {
+        match self {
+            SwitchProLevel::Empty => "E",
+            SwitchProLevel::Critical => "C",
+            SwitchProLevel::Low => "L",
+            SwitchProLevel::Medium => "M",
+            SwitchProLevel::Full => "F",
+        }
+    }
+
+    pub fn is_low(self) -> bool {
+        matches!(self, SwitchProLevel::Empty | SwitchProLevel::Critical)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatteryReading {
     ExactPercent(u8),
     CoarseXInput(XInputLevel),
+    CoarseSwitchPro(SwitchProLevel),
     Unknown { last_known_percent: Option<u8> },
 }
 
@@ -108,6 +155,7 @@ impl DeviceStatus {
         match self.battery {
             BatteryReading::ExactPercent(pct) => pct < threshold,
             BatteryReading::CoarseXInput(level) => level.is_low(),
+            BatteryReading::CoarseSwitchPro(level) => level.is_low(),
             BatteryReading::Unknown { .. } => false,
         }
     }
@@ -119,6 +167,7 @@ impl DeviceStatus {
         match self.battery {
             BatteryReading::ExactPercent(pct) => pct >= threshold.saturating_add(5),
             BatteryReading::CoarseXInput(level) => !level.is_low(),
+            BatteryReading::CoarseSwitchPro(level) => !level.is_low(),
             BatteryReading::Unknown { .. } => false,
         }
     }
@@ -127,6 +176,7 @@ impl DeviceStatus {
         match self.battery {
             BatteryReading::ExactPercent(pct) => Some((pct.min(100) as f32) / 100.0),
             BatteryReading::CoarseXInput(level) => Some((level.approx_percent() as f32) / 100.0),
+            BatteryReading::CoarseSwitchPro(level) => Some((level.approx_percent() as f32) / 100.0),
             BatteryReading::Unknown { last_known_percent } => {
                 if self.charging.is_charging_or_wired() {
                     Some(last_known_percent.map(|p| (p.min(100) as f32) / 100.0).unwrap_or(1.0))
@@ -147,6 +197,7 @@ impl DeviceStatus {
         match self.battery {
             BatteryReading::ExactPercent(pct) => pct.min(100).to_string(),
             BatteryReading::CoarseXInput(level) => level.tray_char().to_string(),
+            BatteryReading::CoarseSwitchPro(level) => level.tray_char().to_string(),
             BatteryReading::Unknown { .. } => "--".to_string(),
         }
     }
@@ -154,7 +205,7 @@ impl DeviceStatus {
     pub fn sort_rank(&self) -> u8 {
         match (self.battery, self.charging) {
             (BatteryReading::ExactPercent(_), _) => 0,
-            (BatteryReading::CoarseXInput(_), _) => 1,
+            (BatteryReading::CoarseXInput(_) | BatteryReading::CoarseSwitchPro(_), _) => 1,
             (_, ChargingState::ChargingOrWired) => 2,
             _ => 3,
         }
@@ -187,9 +238,12 @@ impl MonitorSnapshot {
             .iter()
             .find(|d| matches!(d.battery, BatteryReading::ExactPercent(_)))
             .or_else(|| {
-                self.devices
-                    .iter()
-                    .find(|d| matches!(d.battery, BatteryReading::CoarseXInput(_)))
+                self.devices.iter().find(|d| {
+                    matches!(
+                        d.battery,
+                        BatteryReading::CoarseXInput(_) | BatteryReading::CoarseSwitchPro(_)
+                    )
+                })
             })
             .or_else(|| self.devices.first())
     }

@@ -1,11 +1,13 @@
 mod hid_scan;
 pub mod pnp;
+mod wgi;
 mod winrt_dev;
 mod xinput;
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let show_all = args.iter().any(|a| a == "--all");
     let fast = args.iter().any(|a| a == "--fast");
+    let probe_togran = args.iter().any(|a| a == "--togran");
 
     println!("=== Battery Device Detector (Read-Only) ===");
     println!(
@@ -39,6 +41,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 
     if let Err(err) = hid_scan::scan(show_all) {
         eprintln!("[ERROR] HID scan gagal: {err:#}");
+    }
+    println!();
+
+    if let Err(err) = wgi::scan() {
+        eprintln!("[ERROR] Windows.Gaming.Input scan gagal: {err:#}");
+    }
+
+    if probe_togran {
+        println!();
+        crate::togran::scan_verbose();
     }
 
     println!("\n=== Scan Selesai ===");

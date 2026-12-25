@@ -6,30 +6,12 @@ use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Ve
 pub fn paint_glass_backdrop(painter: &Painter, rect: Rect) {
     painter.rect_filled(rect, CornerRadius::ZERO, theme::BG_BASE);
 
-    // Soft top-left cyan ambient glow (layered translucent circles, no shader needed)
-    let cyan_center = Pos2::new(rect.left() + rect.width() * 0.14, rect.top() + 18.0);
-    for (r, a) in [(160.0, 6), (120.0, 7), (80.0, 8), (44.0, 8)] {
-        painter.circle_filled(
-            cyan_center,
-            r,
-            Color32::from_rgba_unmultiplied(ACCENT_CYAN.r(), ACCENT_CYAN.g(), ACCENT_CYAN.b(), a),
-        );
-    }
+    // Smooth radial triangle-fan glows (zero concentric banding rings!)
+    let cyan_center = Pos2::new(rect.left() + rect.width() * 0.14, rect.top() + 14.0);
+    paint_radial_glow(painter, cyan_center, 190.0, ACCENT_CYAN, 30);
 
-    // Soft bottom-right violet ambient glow
-    let violet_center = Pos2::new(rect.right() - rect.width() * 0.16, rect.bottom() - 24.0);
-    for (r, a) in [(170.0, 7), (125.0, 8), (85.0, 9), (48.0, 9)] {
-        painter.circle_filled(
-            violet_center,
-            r,
-            Color32::from_rgba_unmultiplied(
-                ACCENT_VIOLET.r(),
-                ACCENT_VIOLET.g(),
-                ACCENT_VIOLET.b(),
-                a,
-            ),
-        );
-    }
+    let violet_center = Pos2::new(rect.right() - rect.width() * 0.14, rect.bottom() - 18.0);
+    paint_radial_glow(painter, violet_center, 210.0, ACCENT_VIOLET, 34);
 
     // Top 2px cyan -> violet gradient hairline
     let strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0));
@@ -42,6 +24,31 @@ pub fn paint_glass_backdrop(painter: &Painter, rect: Rect) {
         Stroke::new(1.0, theme::BORDER_GLASS),
         eframe::egui::StrokeKind::Inside,
     );
+}
+
+fn paint_radial_glow(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    color: Color32,
+    center_alpha: u8,
+) {
+    let segments: u32 = 36;
+    let mut mesh = eframe::egui::Mesh::default();
+    let inner = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), center_alpha);
+    let outer = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    mesh.colored_vertex(center, inner);
+    for i in 0..=segments {
+        let ang = (i as f32 / segments as f32) * std::f32::consts::TAU;
+        mesh.colored_vertex(
+            Pos2::new(center.x + radius * ang.cos(), center.y + radius * ang.sin()),
+            outer,
+        );
+    }
+    for i in 1..=segments {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Paints a smooth rounded horizontal gradient bar across `rect`.
